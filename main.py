@@ -8,11 +8,21 @@ from telegram.ext import (Application, CommandHandler, CallbackQueryHandler,
                           MessageHandler, filters, ContextTypes, ConversationHandler)
 from datetime import datetime
 import logging
-import pytz  # You'll need to install this: pip install pytz
+import pytz
+import re
+
+# Try to import ethiobank-receipts (optional - bot works without it)
+try:
+    from ethiobank_receipts import extract_receipt
+    RECEIPT_EXTRACTION_AVAILABLE = True
+except ImportError:
+    RECEIPT_EXTRACTION_AVAILABLE = False
+    print("⚠️ ethiobank-receipts not installed. Payment verification will be manual only.")
 
 # Enable logging
 logging.basicConfig(
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', 
+    level=logging.INFO
 )
 logger = logging.getLogger(__name__)
 
@@ -26,51 +36,33 @@ ADMIN_IDS = [
 LOGO_PATH = os.environ.get("LOGO_PATH", "logo.webp")
 SERVICES_PDF_PATH = os.environ.get("SERVICES_PDF_PATH", "services_catalog.pdf")
 
-# Ethiopian Time Zone (East Africa Time)
+# Ethiopian Time Zone
 ETHIOPIA_TZ = pytz.timezone('Africa/Addis_Ababa')
 
-# Working hours configuration (Ethiopian Local Time)
-# Bot is OFFLINE during these hours - users will see call message
-WORKING_HOURS_START = 8  # 8:00 AM LT - BOT OFFLINE
-WORKING_HOURS_END = 20   # 8:00 PM LT - BOT OFFLINE
-
-# Phone number to display during offline hours
+# Working hours configuration
+WORKING_HOURS_START = 8
+WORKING_HOURS_END = 20
 CONTACT_PHONE = "+251 967 621 545"
 
 print("DEBUG - TOKEN is:", repr(TOKEN))
 print("DEBUG - Admin IDs:", ADMIN_IDS)
 
 # --- CONVERSATION STATES ---
-# Decor Booking States (must be unique numbers)
-(D_NAME, D_GENDER, D_ADDR, D_PHONE, D_USERNAME, D_CONTACT, D_PKG, D_DATE, D_HOUSE, D_PAYMENT) = range(40, 50)
-# Limousine Booking States
+(D_NAME, D_GENDER, D_ADDR, D_PHONE, D_USERNAME, D_CONTACT, 
+ D_PKG, D_DATE, D_HOUSE, D_PAYMENT) = range(40, 50)
+
 (L_NAME, L_PHONE, L_USERNAME, L_DATE, L_ADDR, L_PACKAGE, L_PAYMENT) = range(60, 67)
 
-# Photography Booking States
-(PH_NAME, PH_PHONE, PH_USERNAME, PH_DATE, PH_ADDR, PH_PACKAGE, PH_PAYMENT) = range(70, 77)  # Added PH_USERNAME
+(PH_NAME, PH_PHONE, PH_USERNAME, PH_DATE, PH_ADDR, PH_PACKAGE, PH_PAYMENT) = range(70, 77)
 
 # --- WORKING HOURS CHECK ---
 def is_within_working_hours():
-    """
-    Check if current time is within working hours (8 AM - 8 PM LT)
-    During these hours, bot should be OFFLINE
-    """
-    # Get current time in Ethiopian time zone
     ethiopia_now = datetime.now(ETHIOPIA_TZ)
     current_hour = ethiopia_now.hour
-    
-    # Return True if within working hours (bot should be OFFLINE)
     return WORKING_HOURS_START <= current_hour < WORKING_HOURS_END
 
 async def working_hours_gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    This function runs for EVERY user interaction.
-    If within working hours, shows call message and blocks access.
-    If outside working hours, allows normal bot usage.
-    """
-    # Check if current time is within working hours (bot should be OFFLINE)
     if is_within_working_hours():
-        # Bot is OFFLINE - show call message and block all features
         offline_message = (
             "⏰ *Bot is Currently Offline*\n\n"
             "⏰ *ቦቱ በዚህ ሰአት ከአገልግሎት ውጭ ነው*\n\n"
@@ -80,14 +72,12 @@ async def working_hours_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
             "ቡድናችን በዚህ ሰዓት እርሶን በቀጥታ ለመርዳት ዝግጁ ናችው።\n\n"
             "🤖 The bot will be available again after 8:00 PM Ethiopian Time.\n\n"
             "🤖 ቦቱ ከምሽቱ 2:00 ሰዓት በኋላ ነው አገልግሎት የሚሰጠው።\n\n"
-            "Thank you for understanding! 🙏"
+            "Thank you for understanding! 🙏\n"
             "ስለተረዱን እናመሰግናለን! 🙏"
         )
         
-        # Create keyboard with only a way to check again (optional)
         keyboard = [[InlineKeyboardButton("🔄 Check Again", callback_data='check_again')]]
         
-        # Handle different update types
         if update.callback_query:
             await update.callback_query.answer()
             await update.callback_query.message.reply_text(
@@ -101,32 +91,28 @@ async def working_hours_gate(update: Update, context: ContextTypes.DEFAULT_TYPE)
                 reply_markup=InlineKeyboardMarkup(keyboard),
                 parse_mode='Markdown'
             )
-        
-        # Return True to indicate that we're in offline mode
         return True
-    else:
-        # Bot is ONLINE - allow normal operation
-        return False
+    return False
 
 async def check_again_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle the 'Check Again' button - rechecks working hours"""
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception as e:
+        print(f"Could not answer callback query: {e}")
+        return
     
-    # Re-check working hours
     if is_within_working_hours():
-        # Still within working hours
         offline_message = (
             "⏰ *Still Within Working Hours*\n\n"
             "⏰ *አሁንም በስራ ሰዓት ውስጥ ነው*\n\n"
             f"📞 Please call us at: **{CONTACT_PHONE}**\n\n"
             f"📞 እባክዎን በዚህ ቁጥር ይደውሉልን: **{CONTACT_PHONE}**\n\n"
-            "The bot will be available after 8:00 PM Ethiopian Time."
+            "The bot will be available after 8:00 PM Ethiopian Time.\n"
             "🤖 ቦቱ ከምሽቱ 2:00 ሰዓት በኋላ ነው አገልግሎት የሚሰጠው።\n\n"
         )
         await query.message.reply_text(offline_message, parse_mode='Markdown')
     else:
-        # Now outside working hours - show language selection
         await query.message.reply_text(
             "🌿 Bot is now online! Choose Language / ቋንቋ ይምረጡ:",
             reply_markup=InlineKeyboardMarkup([
@@ -135,103 +121,7 @@ async def check_again_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
             ])
         )
 
-# --- WRAPPER FOR ALL HANDLERS ---
-async def gate_keeper(update: Update, context: ContextTypes.DEFAULT_TYPE, next_handler):
-    """
-    Wrapper function that checks working hours before allowing any handler to run
-    """
-    # Check if we're in offline mode
-    is_offline = await working_hours_gate(update, context)
-    
-    if is_offline:
-        # If offline, don't proceed to the actual handler
-        return ConversationHandler.END
-    else:
-        # If online, proceed to the actual handler
-        return await next_handler(update, context)
-
-# --- MODIFIED START HANDLER ---
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Modified start handler that checks working hours first"""
-    # Check working hours gate
-    if await working_hours_gate(update, context):
-        return ConversationHandler.END
-    
-    # If we get here, bot is online
-    context.user_data.clear()
-    keyboard = [
-        [InlineKeyboardButton("English 🇺🇸", callback_data='lang_en')],
-        [InlineKeyboardButton("አማርኛ 🇪🇹", callback_data='lang_am')]
-    ]
-    
-    await update.message.reply_text(
-        "🌿 Welcome! Choose Language / ቋንቋ ይምረጡ:", 
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-    return ConversationHandler.END
-
-# --- MODIFIED AFTER HOURS HANDLER ---
-async def after_hours_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle the 'after_hours' callback - now just checks working hours"""
-    # Re-check working hours
-    if await working_hours_gate(update, context):
-        return ConversationHandler.END
-    
-    # If online, show language selection
-    keyboard = [
-        [InlineKeyboardButton("English 🇺🇸", callback_data='lang_en')],
-        [InlineKeyboardButton("አማርኛ 🇪🇹", callback_data='lang_am')]
-    ]
-    
-    if update.callback_query:
-        await update.callback_query.answer()
-        await update.callback_query.message.reply_text(
-            "🌿 Choose Language / ቋንቋ ይምረጡ:", 
-            reply_markup=InlineKeyboardMarkup(keyboard)
-        )
-    return ConversationHandler.END
-
-# --- MODIFIED SHOW MENU FUNCTION ---
-async def show_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str = None):
-    """Modified menu function with working hours check"""
-    # Check working hours gate
-    if await working_hours_gate(update, context):
-        return ConversationHandler.END
-    
-    if lang:
-        context.user_data['lang'] = lang
-    else:
-        lang = context.user_data.get('lang', 'en')
-
-    btns = CONTENT[lang]['btns']
-    keyboard = [
-        [InlineKeyboardButton(btns[0], callback_data='show_decor_packages'), 
-         InlineKeyboardButton(btns[1], callback_data='show_limo_packages')],
-        [InlineKeyboardButton(btns[2], callback_data='show_photo_packages'), 
-         InlineKeyboardButton(btns[3], callback_data='info_contact')],
-        [InlineKeyboardButton(btns[4], callback_data='send_pdf')],
-        [InlineKeyboardButton(CONTENT[lang]['change_lang'], callback_data='restart')]
-    ]
-    
-    query = update.callback_query
-    if query:
-        await query.answer()
-        await query.message.reply_text(
-            CONTENT[lang]['welcome'], 
-            reply_markup=InlineKeyboardMarkup(keyboard), 
-            parse_mode='Markdown'
-        )
-    else:
-        await update.message.reply_text(
-            CONTENT[lang]['welcome'], 
-            reply_markup=InlineKeyboardMarkup(keyboard), 
-            parse_mode='Markdown'
-        )
-
-# [REST OF YOUR CODE REMAINS EXACTLY THE SAME - ALL CONTENT, PDF FUNCTIONS, 
-#  BOOKING FLOWS, ETC. - NO CHANGES NEEDED]
-
-# --- CONTENT (Your exact content preserved) ---
+# --- CONTENT DICTIONARY ---
 CONTENT = {
     'en': {
         'welcome': (
@@ -243,8 +133,24 @@ CONTENT = {
             "_Making your celebrations unforgettable._"
         ),
         'btns': ["🎁 Decor Packages", "🚗 Limousine Service", "📸 Photography Services", "📞 Contact Us", "📋 Services Catalog"],
-        
-        # Individual Decor Package Pages with Book Buttons
+        'back': "🔙 Back to Menu",
+        'change_lang': "🌍 Change Language / ቋንቋ ቀይር",
+        'q_back': "⬅️ Previous Question",
+        'book_now': "📝 Book Now",
+        'contact_text': (
+            "📞 ••Contact Us••\n\n"
+            "⏰ •Working Hours:• 8:00 AM - 8:00 PM (Local Time)\n"
+            "⚠️ •Note:• Bot is offline during working hours - please call us\n\n"
+            "📞 ••Phone:•• \n\n"
+            "📱 +251 967 621 545\n"
+            "📱 +251 980 040 468\n\n"
+            "🎵 ••Follow us on :••\n"
+            "📸 •Instagram: (https://instagram.com/agos_postpartumcare)\n"
+            "🎵 •TikTok: (https://www.tiktok.com/@Agos_postpartumCare)\n"
+            "📱 •Telegram: (https://t.me/Agospostpartumcare0)\n"
+            "🌐 •Website: [www.agospostpartumcare.com]\n"
+            "📍 •Location: [Piassa, Abat Commercial](https://maps.app.goo.gl/mHDvo7CpFwUubWyx6)"
+        ),
         'decor_basic': (
             "🔸 *Home Decor (15,000 ETB)*\n"
             "__________________________\n\n"
@@ -292,8 +198,6 @@ CONTENT = {
             "👑 *The ultimate luxury experience!*\n\n"
             "👉 *For more videos, visit our TikTok page at: https://www.tiktok.com/@agos_postpartumcare*"
         ),
-        
-        # Limousine Package Pages with Book Buttons
         'limo_grand': (
             "⭐ *The Grand Arrival (25,000 ETB)*\n"
             "__________________________\n\n"
@@ -330,8 +234,6 @@ CONTENT = {
             "👑 *Royal treatment for royalty!*\n\n"
             "👉 *For more videos, visit our TikTok page at: https://www.tiktok.com/@agos_postpartumcare*"
         ),
-        
-        # Photography Package Pages with Book Buttons
         'photo_digital': (
             "📱 *Digital Photography (10,000 ETB)*\n"
             "__________________________\n\n"
@@ -383,27 +285,6 @@ CONTENT = {
             "🎥 *Relive your special moments!*\n\n"
             "👉 *For more videos, visit our TikTok page at: https://www.tiktok.com/@agos_postpartumcare*"
         ),
-        
-        'contact_text': (
-            "📞 ••Contact Us••\n\n"
-            "⏰ •Working Hours:• 8:00 AM - 8:00 PM (Local Time)\n"
-            "⚠️ •Note:• Bot is offline during working hours - please call us\n\n"
-            "📞 ••Phone:•• \n\n"
-            "📱 +251 967 621 545\n"
-            "📱 +251 980 040 468\n\n"
-            "🎵 ••Follow us on :••\n"
-            "📸 •Instagram: (https://instagram.com/agos_postpartumcare)\n"
-            "🎵 •TikTok: (https://www.tiktok.com/@Agos_postpartumCare)\n"
-            "📱 •Telegram: (https://t.me/Agospostpartumcare0)\n"
-            "🌐 •Website: [www.agospostpartumcare.com]\n"
-            "📍 •Location: [Piassa, Abat Commercial](https://maps.app.goo.gl/mHDvo7CpFwUubWyx6)"
-        ),
-        'agree_btn': "I Agree ✅",
-        'back': "🔙 Back to Menu",
-        'change_lang': "🌍 Change Language / ቋንቋ ቀይር",
-        'q_back': "⬅️ Previous Question",
-        
-        # Dynamic Discover More messages
         'discover_after_decor': (
             "✨ Select if you want additional services until your decor order is confirmed.✨\n\n"
             "🚗 •Limousine Service - Make a grand entrance\n"
@@ -430,8 +311,7 @@ CONTENT = {
             "📞 •Contact: @agos_postpartumcare\n"
             "📱 •Phone: +251 967 621 545"
             "📱 •Phone: +251 980 040 468"
-        ),
-        'book_now': "📝 Book Now"
+        )
     },
     'am': {
         'welcome': (
@@ -442,8 +322,24 @@ CONTENT = {
             "🌐 www.agospostpartumcare.com"
         ),
         'btns': ["🎁 የዲኮር ፓኬጆች", "🚗 የሊሙዚን አገልግሎት", "📸 የፎቶግራፍ አገልግሎቶች", "📞 ያግኙን", "📋 የአገልግሎት ዝርዝር"],
-        
-        # Individual Decor Package Pages with Book Buttons (Amharic)
+        'back': "🔙 ወደ ዋና ማውጫ",
+        'change_lang': "🌍 Change Language / ቋንቋ ቀይር",
+        'q_back': "⬅️ ወደ ኋላ ተመለስ",
+        'book_now': "📝 አሁን ይዘዙ",
+        'contact_text': (
+            "📞 ••ያግኙን••\n\n"
+            "⏰ •የስራ ሰዓት: 2፡00 ጥዋት - 2፡00 ማታ (በአካባቢው ሰዓት)\n"
+            "⚠️ •ማሳሰቢያ: ቦት በስራ ሰዓት አይሰራም - እባክዎ ይደውሉልን\n\n"
+            "📞 ••ስልክ:•• \n\n"
+            "📱 +251 967 621 545\n"
+            "📱 +251 980 040 468\n\n"
+            "🎵 •• የሶሻል ሚዲያ ገፃችንን ይጎብኙ :••\n"
+            "📸 •ኢንስታግራም: (https://instagram.com/agos_postpartumcare)\n"
+            "🎵 •ቲክቶክ: (https://www.tiktok.com/@Agos_postpartumCare)\n"
+            "📱 •ቴሌግራም: (https://t.me/Agospostpartumcare0)\n"
+            "🌐 •ዌብሳይት: [www.agospostpartumcare.com]\n"
+            "📍 •አድራሻ: [ፒያሳ፣ አባት ኮሜርሻል](https://maps.app.goo.gl/mHDvo7CpFwUubWyx6)"
+        ),
         'decor_basic': (
             "🔸 *መደበኛ ዲኮር (15,000 ብር)*\n"
             "__________________________\n\n"
@@ -489,8 +385,6 @@ CONTENT = {
             "[video](https://www.tiktok.com/@agos_postpartumcare/video/7551840674677591352?_r=1&_t=ZM-914EEFmhm03) | "
             "👉 *ለተጨማሪ ቪዲዮዎች የቲክቶክ ገፃችንን ይጎብኙ*: https://www.tiktok.com/@agos_postpartumcare"
         ),
-        
-        # Limousine Package Pages with Book Buttons (Amharic)
         'limo_grand': (
             "⭐ *መደበኛ አቀባበል (25,000 ብር)*\n"
             "__________________________\n\n"
@@ -518,8 +412,6 @@ CONTENT = {
             "[Instagram](https://instagram.com/agospostpartum)\n\n"
             "👉 *ለተጨማሪ ቪዲዮዎች የቲክቶክ ገፃችንን ይጎብኙ፦: https://www.tiktok.com/@agos_postpartumcare*"
         ),
-        
-        # Photography Package Pages with Book Buttons (Amharic)
         'photo_digital': (
             "📱 *ዲጂታል ፎቶግራፍ (10,000 ብር)*\n"
             "__________________________\n\n"
@@ -560,27 +452,6 @@ CONTENT = {
             "[Website](https://www.agospostpartumcare.com/)\n\n"
             "👉 *ለተጨማሪ ቪዲዮዎች የቲክቶክ ገፃችንን ይጎብኙ፦: https://www.tiktok.com/@agos_postpartumcare*"
         ),
-        
-        'contact_text': (
-            "📞 ••ያግኙን••\n\n"
-            "⏰ •የስራ ሰዓት: 2፡00 ጥዋት - 2፡00 ማታ (በአካባቢው ሰዓት)\n"
-            "⚠️ •ማሳሰቢያ: ቦት በስራ ሰዓት አይሰራም - እባክዎ ይደውሉልን\n\n"
-            "📞 ••ስልክ:•• \n\n"
-            "📱 +251 967 621 545\n"
-            "📱 +251 980 040 468\n\n"
-            "🎵 •• የሶሻል ሚዲያ ገፃችንን ይጎብኙ :••\n"
-            "📸 •ኢንስታግራም: (https://instagram.com/agos_postpartumcare)\n"
-            "🎵 •ቲክቶክ: (https://www.tiktok.com/@Agos_postpartumCare)\n"
-            "📱 •ቴሌግራም: (https://t.me/Agospostpartumcare0)\n"
-            "🌐 •ዌብሳይት: [www.agospostpartumcare.com]\n"
-            "📍 •አድራሻ: [ፒያሳ፣ አባት ኮሜርሻል](https://maps.app.goo.gl/mHDvo7CpFwUubWyx6)"
-        ),
-        'agree_btn': "እስማማለሁ ✅",
-        'back': "🔙 ወደ ዋና ማውጫ",
-        'change_lang': "🌍 Change Language / ቋንቋ ቀይር",
-        'q_back': "⬅️ ወደ ኋላ ተመለስ",
-        
-        # Dynamic Discover More messages (Amharic)
         'discover_after_decor': (
             "✨ የዲኮር ትዕዛዝዎ እስከሚረጋገጥ ድረስ ተጨማሪ አገልግሎቶችን ከፈለጉ ይምረጡ ✨\n\n"
             "🚗 •የሊሙዚን አገልግሎት - በታላቅ አቀባበል ይግቡ\n"
@@ -607,19 +478,62 @@ CONTENT = {
             "📞 •ያግኙን: @agos_postpartumcare\n"
             "📱 •ስልክ: +251 967 621 545"
             "📱 •ስልክ: +251 967 621 545"
-        ),
-        'book_now': "📝 አሁን ይዘዙ"
+        )
     }
 }
 
+# --- PAYMENT VERIFICATION FUNCTIONS ---
+async def extract_receipt_from_text(text):
+    """Extract receipt info from message text using ethiobank-receipts"""
+    if not RECEIPT_EXTRACTION_AVAILABLE or not text:
+        return None
+    
+    # Patterns for different banks
+    patterns = {
+        'cbe': r'(?:FT|ft)[A-Za-z0-9]{10,}',
+        'tele': r'(?:CHQ|chq)[A-Z0-9]{8,}',
+        'dashen': r'(?:DASH|dash)[A-Z0-9]{10,}',
+        'awash': r'(?:AW|aw)[A-Z0-9]{10,}',
+        'boa': r'(?:BOA|boa)[A-Z0-9]{9,}',
+        'zemen': r'(?:ZM|zm)[A-Z0-9]{9,}',
+    }
+    
+    # Check for URLs
+    url_pattern = r'https?://[^\s]+'
+    urls = re.findall(url_pattern, text)
+    
+    # Try each URL
+    for url in urls:
+        for bank, pattern in patterns.items():
+            if re.search(pattern, url, re.IGNORECASE):
+                try:
+                    result = extract_receipt(bank, url)
+                    if result and 'amount' in result:
+                        result['bank'] = bank
+                        return result
+                except Exception:
+                    continue
+    
+    # Try direct reference numbers
+    for bank, pattern in patterns.items():
+        matches = re.findall(pattern, text, re.IGNORECASE)
+        for match in matches:
+            try:
+                result = extract_receipt(bank, match)
+                if result and 'amount' in result:
+                    result['bank'] = bank
+                    return result
+            except Exception:
+                continue
+    
+    return None
+
 # --- PDF GENERATOR FUNCTIONS ---
-# --- PDF GENERATOR FUNCTIONS (FORMAL VERSION WITH CORRECT BANK DETAILS) ---
 def create_decor_pdf(data):
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
     width, height = letter
 
-    # Add logo if exists
     if os.path.exists(LOGO_PATH):
         try:
             logo = ImageReader(LOGO_PATH)
@@ -627,32 +541,23 @@ def create_decor_pdf(data):
         except Exception:
             pass
 
-    # Header
     c.setFont("Helvetica-Bold", 22)
     c.drawString(50, height - 50, "AGOS POSTPARTUM CARE")
     c.setFont("Helvetica-Bold", 18)
     c.drawString(50, height - 80, "DECOR SERVICE")
-    # c.setFont("Helvetica-Bold", 16)
-    # c.drawString(50, height - 105, "OFFICIAL BOOKING CONFIRMATION")
-    
-    # Line separator
     c.line(50, height - 120, 550, height - 120)
     
-    # Booking reference and date
     c.setFont("Helvetica", 11)
     c.drawString(50, height - 140, f"Booking Reference: DEC-{datetime.now().strftime('%Y%m%d%H%M%S')}")
     c.drawString(50, height - 155, f"Date of Issue: {datetime.now().strftime('%B %d, %Y')}")
     c.drawString(50, height - 170, f"Time of Issue: {datetime.now().strftime('%H:%M:%S')}")
-    
     c.line(50, height - 180, 550, height - 180)
 
-    # Client Information Section
     c.setFont("Helvetica-Bold", 14)
     c.drawString(50, height - 200, "1. CLIENT INFORMATION")
     c.setFont("Helvetica", 11)
     y_position = height - 225
 
-    # Format each field properly with formal labels
     field_mappings = {
         'd_name': 'Full Name',
         'd_gender': 'Gender of Newborn',
@@ -666,13 +571,11 @@ def create_decor_pdf(data):
             label = field_mappings[key]
             c.drawString(70, y_position, f"{label}: {value}")
             y_position -= 20
-            
             if y_position < 300:
                 c.showPage()
                 y_position = height - 100
                 c.setFont("Helvetica", 11)
 
-    # Service Details Section
     y_position -= 10
     c.setFont("Helvetica-Bold", 14)
     c.drawString(50, y_position, "2. SERVICE DETAILS")
@@ -683,41 +586,15 @@ def create_decor_pdf(data):
         'd_addr': 'Service Address',
         'd_house': 'House Type',
         'd_pkg': 'Selected Package',
-        'd_date': 'Preferred Date & Time',
-        'd_notes': 'Special Requests / Notes'
+        'd_date': 'Preferred Date & Time'
     }
     
     for key, value in data.items():
         if key.startswith('d_') and key in service_mappings:
             label = service_mappings[key]
-            # Handle long text
-            text = f"{label}: {value if value else 'None provided'}"
-            if len(text) > 80:
-                c.drawString(70, y_position, f"{label}:")
-                y_position -= 18
-                # Word wrap for long values
-                words = str(value).split()
-                line = ""
-                for word in words:
-                    test_line = line + " " + word if line else word
-                    if c.stringWidth(test_line, "Helvetica", 11) < 450:
-                        line = test_line
-                    else:
-                        c.drawString(90, y_position, line)
-                        y_position -= 18
-                        line = word
-                if line:
-                    c.drawString(90, y_position, line)
-                    y_position -= 20
-            else:
-                c.drawString(70, y_position, text)
-                y_position -= 20
-            
-            if y_position < 150:
-                c.showPage()
-                y_position = height - 100
+            c.drawString(70, y_position, f"{label}: {value if value else 'None provided'}")
+            y_position -= 20
 
-    # Payment Information Section
     if y_position < 200:
         c.showPage()
         y_position = height - 100
@@ -737,7 +614,6 @@ def create_decor_pdf(data):
     y_position -= 20
     c.drawString(70, y_position, "Required Deposit: 50% of total package price")
 
-    # Terms and Conditions
     y_position -= 30
     c.setFont("Helvetica-Bold", 12)
     c.drawString(50, y_position, "4. TERMS AND CONDITIONS")
@@ -751,16 +627,14 @@ def create_decor_pdf(data):
     y_position -= 15
     c.drawString(70, y_position, "• Cancellations made less than 48 hours before the event may incur charges.")
 
-    # Footer
     c.setFont("Helvetica-Oblique", 8)
     c.drawString(50, 50, "This is an official document generated by AGOS Postpartum Care Telegram Bot.")
-    c.drawString(50, 40, "For any inquiries, please contact: +251 967 621 545 | +251 980 040 468")
-    c.drawString(50, 30, "Website: www.agospostpartumcare.com | Email: info@agospostpartumcare.com")
+    c.drawString(50, 40, "For inquiries: +251 967 621 545 | +251 980 040 468")
+    c.drawString(50, 30, "Website: www.agospostpartumcare.com")
     
     c.save()
     buffer.seek(0)
     return buffer
-
 
 def create_limo_pdf(data):
     buffer = BytesIO()
@@ -774,24 +648,18 @@ def create_limo_pdf(data):
         except Exception:
             pass
 
-    # Header
     c.setFont("Helvetica-Bold", 22)
     c.drawString(50, height - 50, "AGOS POSTPARTUM CARE")
     c.setFont("Helvetica-Bold", 18)
     c.drawString(50, height - 80, "LIMOUSINE SERVICE")
-    # c.setFont("Helvetica-Bold", 16)
-    # c.drawString(50, height - 105, "OFFICIAL BOOKING CONFIRMATION")
-    
     c.line(50, height - 120, 550, height - 120)
     
     c.setFont("Helvetica", 11)
     c.drawString(50, height - 140, f"Booking Reference: LIM-{datetime.now().strftime('%Y%m%d%H%M%S')}")
     c.drawString(50, height - 155, f"Date of Issue: {datetime.now().strftime('%B %d, %Y')}")
     c.drawString(50, height - 170, f"Time of Issue: {datetime.now().strftime('%H:%M:%S')}")
-    
     c.line(50, height - 180, 550, height - 180)
 
-    # Client Information Section
     c.setFont("Helvetica-Bold", 14)
     c.drawString(50, height - 200, "1. CLIENT INFORMATION")
     c.setFont("Helvetica", 11)
@@ -809,7 +677,6 @@ def create_limo_pdf(data):
             c.drawString(70, y_position, f"{label}: {value}")
             y_position -= 20
 
-    # Service Details Section
     y_position -= 10
     c.setFont("Helvetica-Bold", 14)
     c.drawString(50, y_position, "2. SERVICE DETAILS")
@@ -828,7 +695,6 @@ def create_limo_pdf(data):
             c.drawString(70, y_position, f"{label}: {value}")
             y_position -= 20
 
-    # Payment Information Section
     if y_position < 200:
         c.showPage()
         y_position = height - 100
@@ -848,7 +714,6 @@ def create_limo_pdf(data):
     y_position -= 20
     c.drawString(70, y_position, "Required Deposit: 50% of total package price")
 
-    # Terms and Conditions 
     y_position -= 30
     c.setFont("Helvetica-Bold", 12)
     c.drawString(50, y_position, "4. TERMS AND CONDITIONS")
@@ -862,16 +727,14 @@ def create_limo_pdf(data):
     y_position -= 15
     c.drawString(70, y_position, "• Cancellations made less than 48 hours before the event may incur charges.")
 
-    # Footer
     c.setFont("Helvetica-Oblique", 8)
     c.drawString(50, 50, "This is an official document generated by AGOS Postpartum Care Telegram Bot.")
-    c.drawString(50, 40, "For any inquiries, please contact: +251 967 621 545 | +251 980 040 468")
-    c.drawString(50, 30, "Website: www.agospostpartumcare.com | Email: info@agospostpartumcare.com")
+    c.drawString(50, 40, "For inquiries: +251 967 621 545 | +251 980 040 468")
+    c.drawString(50, 30, "Website: www.agospostpartumcare.com")
     
     c.save()
     buffer.seek(0)
     return buffer
-
 
 def create_photo_pdf(data):
     buffer = BytesIO()
@@ -885,24 +748,18 @@ def create_photo_pdf(data):
         except Exception:
             pass
 
-    # Header
     c.setFont("Helvetica-Bold", 22)
     c.drawString(50, height - 50, "AGOS POSTPARTUM CARE")
     c.setFont("Helvetica-Bold", 18)
     c.drawString(50, height - 80, "PHOTOGRAPHY & VIDEOGRAPHY SERVICES")
-    # c.setFont("Helvetica-Bold", 16)
-    # c.drawString(50, height - 105, "OFFICIAL BOOKING CONFIRMATION")
-    
     c.line(50, height - 120, 550, height - 120)
     
     c.setFont("Helvetica", 11)
     c.drawString(50, height - 140, f"Booking Reference: PHOTO-{datetime.now().strftime('%Y%m%d%H%M%S')}")
     c.drawString(50, height - 155, f"Date of Issue: {datetime.now().strftime('%B %d, %Y')}")
     c.drawString(50, height - 170, f"Time of Issue: {datetime.now().strftime('%H:%M:%S')}")
-    
     c.line(50, height - 180, 550, height - 180)
 
-    # Client Information Section
     c.setFont("Helvetica-Bold", 14)
     c.drawString(50, height - 200, "1. CLIENT INFORMATION")
     c.setFont("Helvetica", 11)
@@ -920,7 +777,6 @@ def create_photo_pdf(data):
             c.drawString(70, y_position, f"{label}: {value}")
             y_position -= 20
 
-    # Service Details Section
     y_position -= 10
     c.setFont("Helvetica-Bold", 14)
     c.drawString(50, y_position, "2. SERVICE DETAILS")
@@ -939,7 +795,6 @@ def create_photo_pdf(data):
             c.drawString(70, y_position, f"{label}: {value}")
             y_position -= 20
 
-    # Payment Information Section
     if y_position < 200:
         c.showPage()
         y_position = height - 100
@@ -959,7 +814,6 @@ def create_photo_pdf(data):
     y_position -= 20
     c.drawString(70, y_position, "Required Deposit: 50% of total package price")
 
-    # Terms and Conditions
     y_position -= 30
     c.setFont("Helvetica-Bold", 12)
     c.drawString(50, y_position, "4. TERMS AND CONDITIONS")
@@ -973,11 +827,10 @@ def create_photo_pdf(data):
     y_position -= 15
     c.drawString(70, y_position, "• Cancellations made less than 48 hours before the event may incur charges.")
 
-    # Footer
     c.setFont("Helvetica-Oblique", 8)
     c.drawString(50, 50, "This is an official document generated by AGOS Postpartum Care Telegram Bot.")
-    c.drawString(50, 40, "For any inquiries, please contact: +251 967 621 545 | +251 980 040 468")
-    c.drawString(50, 30, "Website: www.agospostpartumcare.com | Email: info@agospostpartumcare.com")
+    c.drawString(50, 40, "For inquiries: +251 967 621 545 | +251 980 040 468")
+    c.drawString(50, 30, "Website: www.agospostpartumcare.com")
     
     c.save()
     buffer.seek(0)
@@ -985,14 +838,12 @@ def create_photo_pdf(data):
 
 # --- HELPERS ---
 def get_nav_kb(lang, back_callback='d_back'):
-    """Returns keyboard with Back and Menu buttons"""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(CONTENT[lang]['q_back'], callback_data=back_callback)],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ])
 
 async def send_services_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Send the services catalog PDF"""
     if os.path.exists(SERVICES_PDF_PATH):
         with open(SERVICES_PDF_PATH, 'rb') as pdf_file:
             await update.callback_query.message.reply_document(
@@ -1005,22 +856,136 @@ async def send_services_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "PDF catalog will be available soon. / የአገልግሎት ዝርዝር በቅርቡ ይገኛል።"
         )
 
-# --- DYNAMIC DISCOVER MORE FUNCTION ---
+# --- START AND HELP COMMANDS ---
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await working_hours_gate(update, context):
+        return ConversationHandler.END
+    
+    context.user_data.clear()
+    keyboard = [
+        [InlineKeyboardButton("English 🇺🇸", callback_data='lang_en')],
+        [InlineKeyboardButton("አማርኛ 🇪🇹", callback_data='lang_am')]
+    ]
+    
+    await update.message.reply_text(
+        "🌿 Welcome! Choose Language / ቋንቋ ይምረጡ:", 
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
+    return ConversationHandler.END
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    help_text = (
+        "📋 *Help & Information*\n\n"
+        "🔹 *How to book:*\n"
+        "1. Choose a service from the menu\n"
+        "2. Fill in your details\n"
+        "3. Upload payment screenshot\n\n"
+        "🔹 *Working Hours:*\n"
+        "8:00 AM - 8:00 PM (Local Time)\n"
+        f"📞 Call: {CONTACT_PHONE}\n\n"
+        "🔹 *Contact:*\n"
+        "📱 +251 967 621 545\n"
+        "📱 +251 980 040 468\n\n"
+        "📸 Instagram: @agos_postpartumcare\n"
+        "🎵 TikTok: @Agos_postpartumCare\n"
+        "🌐 Website: www.agospostpartumcare.com"
+    )
+    await update.message.reply_text(help_text, parse_mode='Markdown')
+
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.clear()
+    await update.message.reply_text(
+        "❌ *Booking Cancelled*\n\n"
+        "Your booking has been cancelled.\n\n"
+        "🔄 Start over with /start to make a new booking.\n\n"
+        "Thank you for choosing AGOS! 🌸",
+        parse_mode='Markdown'
+    )
+    return ConversationHandler.END
+
+# --- SHOW MENU ---
+async def show_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str = None):
+    if await working_hours_gate(update, context):
+        return ConversationHandler.END
+    
+    if lang:
+        context.user_data['lang'] = lang
+    else:
+        lang = context.user_data.get('lang', 'en')
+
+    btns = CONTENT[lang]['btns']
+    keyboard = [
+        [InlineKeyboardButton(btns[0], callback_data='show_decor_packages'), 
+         InlineKeyboardButton(btns[1], callback_data='show_limo_packages')],
+        [InlineKeyboardButton(btns[2], callback_data='show_photo_packages'), 
+         InlineKeyboardButton(btns[3], callback_data='info_contact')],
+        [InlineKeyboardButton(btns[4], callback_data='send_pdf')],
+        [InlineKeyboardButton(CONTENT[lang]['change_lang'], callback_data='restart')]
+    ]
+    
+    query = update.callback_query
+    if query:
+        try:
+            await query.answer()
+        except Exception:
+            pass
+        await query.message.reply_text(
+            CONTENT[lang]['welcome'], 
+            reply_markup=InlineKeyboardMarkup(keyboard), 
+            parse_mode='Markdown'
+        )
+    else:
+        await update.message.reply_text(
+            CONTENT[lang]['welcome'], 
+            reply_markup=InlineKeyboardMarkup(keyboard), 
+            parse_mode='Markdown'
+        )
+
+async def info_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    try:
+        await query.answer()
+    except Exception:
+        pass
+    lang = context.user_data.get('lang', 'en')
+    back_btn = InlineKeyboardMarkup([[InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]])
+    await query.message.edit_text(
+        CONTENT[lang]['contact_text'], 
+        reply_markup=back_btn
+    )
+
+async def after_hours_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if await working_hours_gate(update, context):
+        return ConversationHandler.END
+    
+    keyboard = [
+        [InlineKeyboardButton("English 🇺🇸", callback_data='lang_en')],
+        [InlineKeyboardButton("አማርኛ 🇪🇹", callback_data='lang_am')]
+    ]
+    
+    if update.callback_query:
+        try:
+            await update.callback_query.answer()
+        except Exception:
+            pass
+        await update.callback_query.message.reply_text(
+            "🌿 Choose Language / ቋንቋ ይምረጡ:", 
+            reply_markup=InlineKeyboardMarkup(keyboard)
+        )
+    return ConversationHandler.END
+
+# --- DYNAMIC DISCOVER MORE ---
 async def show_discover_more(update: Update, context: ContextTypes.DEFAULT_TYPE, last_booking_type=None):
-    """Show dynamic discover more page based on what user has already booked"""
     lang = context.user_data.get('lang', 'en')
     
-    # Track booked services in user_data
     booked_services = context.user_data.get('booked_services', [])
     if last_booking_type and last_booking_type not in booked_services:
         booked_services.append(last_booking_type)
         context.user_data['booked_services'] = booked_services
     
-    # Determine which services are still available
     all_services = ['decor', 'limo', 'photo']
     available_services = [s for s in all_services if s not in booked_services]
     
-    # Build buttons for available services
     discover_buttons = []
     
     if 'decor' in available_services:
@@ -1030,19 +995,16 @@ async def show_discover_more(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if 'photo' in available_services:
         discover_buttons.append([InlineKeyboardButton("📸 Book Photography / የፎቶግራፍ አገልግሎት ይዘዙ", callback_data='show_photo_packages')])
     
-    # Add menu button
     discover_buttons.append([InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')])
     
-    # Select appropriate message based on what's available
     if len(available_services) == 2:
-        if 'decor' not in available_services:  # Decor already booked
+        if 'decor' not in available_services:
             message = CONTENT[lang]['discover_after_decor']
-        elif 'limo' not in available_services:  # Limo already booked
+        elif 'limo' not in available_services:
             message = CONTENT[lang]['discover_after_limo']
-        else:  # Photo already booked
+        else:
             message = CONTENT[lang]['discover_after_photo']
     elif len(available_services) == 1:
-        # All but one service booked - show appropriate message
         if 'decor' in available_services:
             message = "Why not add beautiful decor to complete your celebration? / ዝግጅታችሁን ለማስዋብ ዲኮር አሁን ይዘዙ!"
         elif 'limo' in available_services:
@@ -1050,16 +1012,13 @@ async def show_discover_more(update: Update, context: ContextTypes.DEFAULT_TYPE,
         else:
             message = "Capture every moment with our photography! / ትዝታዎችን በፎቶግራፍ ይቅረጹ!"
     elif len(available_services) == 0:
-        # All services booked!
         booked_list = "\n".join([f"✓ {s.title()}" for s in booked_services])
         message = CONTENT[lang]['discover_complete'].format(booked_services=booked_list)
-        # Remove menu button and add contact button
         discover_buttons = [
             [InlineKeyboardButton("📞 Contact Us / ያግኙን", callback_data='info_contact')],
             [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
         ]
     else:
-        # Default (2 services available) - show generic explore message
         message = "Explore our other services! / ሌሎች አገልግሎቶቻችንን ይመልከቱ!"
     
     await update.message.reply_text(
@@ -1068,24 +1027,18 @@ async def show_discover_more(update: Update, context: ContextTypes.DEFAULT_TYPE,
     )
 
 # --- PACKAGE DISPLAY FUNCTIONS ---
-# --- PACKAGE DISPLAY FUNCTIONS ---
 async def show_decor_packages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
-    
-    # Correctly identify the user's language
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
     
-    # Debug prints to verify
-    print(f"🔍 DEBUG - Showing decor packages in language: {lang}")
-    print(f"🔍 DEBUG - Amharic decor_basic exists: {'decor_basic' in CONTENT['am']}")
-    
-    # Pull the pieces from your dictionary
     basic = CONTENT[lang]['decor_basic']
     deluxe = CONTENT[lang]['decor_deluxe']
     premium = CONTENT[lang]['decor_premium']
     
-    # Combine them into one text string based on language
     if lang == 'en':
         text = (
             f"{basic}\n\n"
@@ -1105,7 +1058,6 @@ async def show_decor_packages(update: Update, context: ContextTypes.DEFAULT_TYPE
             "👇 *ለማዘዝ አንዱን ይምረጡ፦*"
         )
 
-    # Dynamic buttons that change based on language
     if lang == 'en':
         kb = [
             [InlineKeyboardButton("📝 Book 🔸 Basic - 15,000 ETB", callback_data='d_start_basic')],
@@ -1122,7 +1074,6 @@ async def show_decor_packages(update: Update, context: ContextTypes.DEFAULT_TYPE
         ]
     
     try:
-        # We use Markdown because your content uses [video](link)
         await query.message.edit_text(
             text, 
             reply_markup=InlineKeyboardMarkup(kb), 
@@ -1131,7 +1082,6 @@ async def show_decor_packages(update: Update, context: ContextTypes.DEFAULT_TYPE
         )
     except Exception as e:
         print(f"Markdown error: {e}")
-        # Fallback: if there's any weird character, show it as plain text
         await query.message.edit_text(
             text, 
             reply_markup=InlineKeyboardMarkup(kb), 
@@ -1140,7 +1090,10 @@ async def show_decor_packages(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def show_limo_packages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
     
     text = (
@@ -1173,7 +1126,10 @@ async def show_limo_packages(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def show_photo_packages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
     
     text = (
@@ -1206,215 +1162,169 @@ async def show_photo_packages(update: Update, context: ContextTypes.DEFAULT_TYPE
         await query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(kb), disable_web_page_preview=True)
 
 # --- INDIVIDUAL PACKAGE VIEW FUNCTIONS ---
+# [All view functions - kept the same as before]
+
 async def view_decor_basic(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='d_start_basic')],
         [InlineKeyboardButton(back_text, callback_data='show_decor_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['decor_basic'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
+    await query.message.edit_text(CONTENT[lang]['decor_basic'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_decor_deluxe(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='d_start_deluxe')],
         [InlineKeyboardButton(back_text, callback_data='show_decor_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['decor_deluxe'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
+    await query.message.edit_text(CONTENT[lang]['decor_deluxe'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_decor_premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='d_start_premium')],
         [InlineKeyboardButton(back_text, callback_data='show_decor_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['decor_premium'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
-
+    await query.message.edit_text(CONTENT[lang]['decor_premium'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_limo_grand(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='l_start_grand')],
         [InlineKeyboardButton(back_text, callback_data='show_limo_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['limo_grand'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
+    await query.message.edit_text(CONTENT[lang]['limo_grand'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_limo_special(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='l_start_special')],
         [InlineKeyboardButton(back_text, callback_data='show_limo_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['limo_special'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
+    await query.message.edit_text(CONTENT[lang]['limo_special'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_limo_royal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='l_start_royal')],
         [InlineKeyboardButton(back_text, callback_data='show_limo_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['limo_royal'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
-
+    await query.message.edit_text(CONTENT[lang]['limo_royal'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_photo_digital(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='ph_start_digital')],
         [InlineKeyboardButton(back_text, callback_data='show_photo_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['photo_digital'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
+    await query.message.edit_text(CONTENT[lang]['photo_digital'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_photo_standard(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='ph_start_standard')],
         [InlineKeyboardButton(back_text, callback_data='show_photo_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['photo_standard'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
+    await query.message.edit_text(CONTENT[lang]['photo_standard'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_photo_premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='ph_start_premium')],
         [InlineKeyboardButton(back_text, callback_data='show_photo_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['photo_premium'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
+    await query.message.edit_text(CONTENT[lang]['photo_premium'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 async def view_videography(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     back_text = "🔙 Back to Packages" if lang == 'en' else "🔙 ወደ ፓኬጆች ተመለስ"
-    
     kb = [
         [InlineKeyboardButton(CONTENT[lang]['book_now'], callback_data='ph_start_video')],
         [InlineKeyboardButton(back_text, callback_data='show_photo_packages')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]
     ]
-    
-    await query.message.edit_text(
-        CONTENT[lang]['videography'],
-        reply_markup=InlineKeyboardMarkup(kb),
-        parse_mode='Markdown'
-    )
-
-
+    await query.message.edit_text(CONTENT[lang]['videography'], reply_markup=InlineKeyboardMarkup(kb), parse_mode='Markdown')
 
 # --- DECOR BOOKING FLOW ---
 async def d_start(update: Update, context: ContextTypes.DEFAULT_TYPE, package=None):
-    """Start decor booking flow with optional package pre-selection"""
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
-    # Store selected package if coming from package view
     if package:
         context.user_data['d_pkg'] = package
-    
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_decor_packages')]
-    ])
-    
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_decor_packages')]])
     await query.message.reply_text(
         "🎁 **Decor Booking / ዲኮር ለማዘዝ**\n\n1. Full Name / ሙሉ ስም:",
         reply_markup=kb
@@ -1424,14 +1334,12 @@ async def d_start(update: Update, context: ContextTypes.DEFAULT_TYPE, package=No
 async def d_step1(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['d_name'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     kb = [
         [InlineKeyboardButton("Male / ወንድ", callback_data='Male'),
          InlineKeyboardButton("Female / ሴት", callback_data='Female')],
         [InlineKeyboardButton("Not Sure / እርግጠኛ አይደለሁም", callback_data='NotSure')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_decor_packages')]
     ]
-    
     await update.message.reply_text(
         "2. Gender of the Newborn / የሕፃኑ ጾታ:",
         reply_markup=InlineKeyboardMarkup(kb)
@@ -1440,10 +1348,12 @@ async def d_step1(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def d_step2(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     context.user_data['d_gender'] = query.data
     lang = context.user_data.get('lang', 'en')
-    
     await query.message.reply_text(
         "3. House Address for Decor Setup / ዲኮር የሚሰራበት የቤት አድራሻ :",
         reply_markup=get_nav_kb(lang, back_callback='d_back')
@@ -1453,7 +1363,6 @@ async def d_step2(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def d_step3(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['d_addr'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "4. Client Phone Number / የደንበኛ ስልክ ቁጥር:",
         reply_markup=get_nav_kb(lang, back_callback='d_back')
@@ -1463,7 +1372,6 @@ async def d_step3(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def d_step4(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['d_phone'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "5. Your Telegram Username (e.g., @username) / የቴሌግራም መለያዎ (ለምሳሌ፡ @username):",
         reply_markup=get_nav_kb(lang, back_callback='d_back')
@@ -1473,7 +1381,6 @@ async def d_step4(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def d_step5(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['d_username'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "6. Alternative Phone Number / አማራጭ የስልክ ቁጥር:",
         reply_markup=get_nav_kb(lang, back_callback='d_back')
@@ -1483,8 +1390,6 @@ async def d_step5(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def d_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['d_contact'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
-    # If package wasn't pre-selected, show package selection
     if 'd_pkg' not in context.user_data:
         kb = [
             [InlineKeyboardButton("Basic - 15,000 ETB", callback_data='15k')],
@@ -1493,36 +1398,33 @@ async def d_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton(CONTENT[lang]['q_back'], callback_data='d_back')],
             [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_decor_packages')]
         ]
-        
         await update.message.reply_text(
             "7. Select your preferred Decor Package / የሚፈልጉትን የዲኮር ፓኬጅ ይምረጡ:",
             reply_markup=InlineKeyboardMarkup(kb)
         )
         return D_PKG
     else:
-        # Skip to next question if package already selected
-        # Skip to next question if package already selected
-        # Call d_step7 with the original update (message) so the message-path is used
         return await d_step7(update, context)
 
 async def d_step7(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # Handle both callback query and message cases
     if hasattr(update, 'callback_query') and update.callback_query:
         query = update.callback_query
-        await query.answer()
+        try:
+            await query.answer()
+        except Exception:
+            pass
         if query.data != 'd_back':
             context.user_data['d_pkg'] = query.data
         lang = context.user_data.get('lang', 'en')
         await query.message.reply_text(
-            "7. Preferred Date & Time for the Decor setup (e.g., 21/08/2018, Morning 4:00 AM)\n"
+            "8. Preferred Date & Time for the Decor setup (e.g., 21/08/2018, Morning 4:00 AM)\n"
             " ዲኮሩን የሚፈልጉበት ቀን እና ሰአት (ለምሳሌ፡ 21/08/2018, ጥዋት 4፡00)",
             reply_markup=get_nav_kb(lang, back_callback='d_back')
         )
     else:
-        # This is a message object (from skip case)
         lang = context.user_data.get('lang', 'en')
         await update.message.reply_text(
-            "7. Preferred Date & Time for the Decor setup (e.g., 21/08/2018, Morning 4:00 AM)\n"
+            "8. Preferred Date & Time for the Decor setup (e.g., 21/08/2018, Morning 4:00 AM)\n"
             " ዲኮሩን የሚፈልጉበት ቀን እና ሰአት (ለምሳሌ፡ 21/08/2018, ጥዋት 4፡00)\n",
             reply_markup=get_nav_kb(lang, back_callback='d_back')
         )
@@ -1531,7 +1433,6 @@ async def d_step7(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def d_step8(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['d_date'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-
     kb = [
         [InlineKeyboardButton("Villa / ቪላ", callback_data='Villa'),
          InlineKeyboardButton("Apartment / አፓርትመንት", callback_data='Apartment')],
@@ -1541,43 +1442,68 @@ async def d_step8(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton(CONTENT[lang]['q_back'], callback_data='d_back')],
         [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_decor_packages')]
     ]
-
     await update.message.reply_text(
-        "8. House Type / የቤት አይነት:",
+        "9. House Type / የቤት አይነት:",
         reply_markup=InlineKeyboardMarkup(kb)
     )
     return D_HOUSE
 
 async def d_step9(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-
     if query.data == 'd_back':
-        # Go back to previous question
         return await d_step8(update, context)
-
     context.user_data['d_house'] = query.data
+    
+    # Store booking amount for verification
+    package_prices = {
+        '15k': 15000,
+        '20k': 20000,
+        '25k': 25000
+    }
+    pkg_key = context.user_data.get('d_pkg')
+    if pkg_key in package_prices:
+        context.user_data['booking_amount'] = package_prices[pkg_key] * 0.5
+    else:
+        context.user_data['booking_amount'] = 7500  # Default fallback
+    
+    # Payment instruction with receipt extraction info
+    receipt_instruction = (
+        "📤 *Upload Payment Screenshot*\n\n"
+        "To auto-verify your payment, include the receipt URL or reference number in the caption.\n\n"
+        "📋 *Supported Banks:*\n"
+        "🏦 CBE, Dashen, Awash, BOA, Zemen, Telebirr\n\n"
+        "✏️ *Example captions:*\n"
+        "• `https://apps.cbe.com.et:100/?id=FT25211G11JQ`\n"
+        "• `CHQ0FJ403O` (Telebirr)\n"
+        "• `https://receipt.dashensuperapp.com/receipt/387ETAP2522000WK`\n\n"
+        "Or just upload the screenshot and we'll verify manually."
+    )
     
     warning_msg = (
         "⚠️ *IMPORTANT / አስፈላጊ* ⚠️\n\n"
-            "🏦 *Bank Account Details / የባንክ አካውንት ዝርዝር*:\n\n"
-            "🏧 *Commercial Bank of Ethiopia (CBE) / የኢትዮጵያ ንግድ ባንክ *\n"
-            "👤 Account Name: Sara Mohammed \n"
-            "🔢 Account Number: 1000505694407\n\n"
-            "💵 Amount: 50% of the selected package \n\n"
-            "✅ After filling this form, please send a screenshot of your 50% deposit payment to confirm your booking.\n"
-            "‼️ Note: Booking will not be considered complete until the deposit is received.\n\n"
-            "✅ ይህንን ቅጽ ከሞሉ በኋላ፣ ትዕዛዝዎን ለማረጋገጥ የ50% የተቀማጭ ክፍያ ስክሪን ሾት ይላኩ።\n"
-            "‼️ ማሳሰቢያ፡- ተቀማጭ ገንዘብ እስኪደርስ ድረስ ትዕዛዝዎ እንደተጠናቀቀ አይቆጠርም።\n"
+        "🏦 *Bank Account Details / የባንክ አካውንት ዝርዝር*:\n\n"
+        "🏧 *Commercial Bank of Ethiopia (CBE) / የኢትዮጵያ ንግድ ባንክ *\n"
+        "👤 Account Name: Sara Mohammed \n"
+        "🔢 Account Number: 1000505694407\n\n"
+        "💵 Amount: 50% of the selected package \n\n"
+        "✅ After filling this form, please send a screenshot of your 50% deposit payment to confirm your booking.\n"
+        "‼️ Note: Booking will not be considered complete until the deposit is received.\n\n"
+        "✅ ይህንን ቅጽ ከሞሉ በኋላ፣ ትዕዛዝዎን ለማረጋገጥ የ50% የተቀማጭ ክፍያ ስክሪን ሾት ይላኩ።\n"
+        "‼️ ማሳሰቢያ፡- ተቀማጭ ገንዘብ እስኪደርስ ድረስ ትዕዛዝዎ እንደተጠናቀቀ አይቆጠርም።\n"
     )
     
     await query.message.reply_text(warning_msg, parse_mode='Markdown')
+    await query.message.reply_text(receipt_instruction, parse_mode='Markdown')
     await query.message.reply_text(
         "📤 Upload your Payment Screenshot / የክፍያ ስክሪን ሾት ይላኩ:",
         reply_markup=get_nav_kb(lang, back_callback='d_back')
     )
-    return D_PAYMENT    
+    return D_PAYMENT
 
 async def d_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message.photo:
@@ -1590,34 +1516,83 @@ async def d_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     pay_img = update.message.photo[-1].file_id
     pdf_file = create_decor_pdf(context.user_data)
+    
+    # Try auto-verification if caption has receipt info
+    receipt_result = None
+    if update.message.caption and RECEIPT_EXTRACTION_AVAILABLE:
+        receipt_result = await extract_receipt_from_text(update.message.caption)
+    
+    if receipt_result:
+        # Auto-verified!
+        booking_amount = context.user_data.get('booking_amount', 0)
+        paid_amount = receipt_result.get('amount', 0)
+        
+        summary = (
+            f"🔔 *NEW DECOR SERVICE BOOKING / አዲስ የዲኮር ትዕዛዝ* 🔔\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            f"*Booking Reference:* DEC-{datetime.now().strftime('%Y%m%d%H%M%S')}\n"
+            f"*Booking Date:* {datetime.now().strftime('%B %d, %Y')}\n\n"
+            f"*✅ Payment AUTO-VERIFIED*\n"
+            f"💰 Amount: {paid_amount} ETB\n"
+            f"🏦 Bank: {receipt_result.get('bank', 'Unknown')}\n"
+            f"📋 Reference: {receipt_result.get('reference', 'N/A')}\n\n"
+            f"*CLIENT INFORMATION*\n"
+            f"   • Full Name: {context.user_data.get('d_name')}\n"
+            f"   • Telegram: {context.user_data.get('d_username')}\n\n"
+            f"*SERVICE DETAILS*\n"
+            f"   • Package: {context.user_data.get('d_pkg')}\n"
+            f"   • Address: {context.user_data.get('d_addr')}\n"
+            f"   • Date: {context.user_data.get('d_date')}\n\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"✅ Payment verified automatically!\n"
+            f"📱 Client Telegram: {context.user_data.get('d_username')}"
+        )
 
-    # This MUST be indented inside the function
+        for admin_id in ADMIN_IDS:
+            try:
+                await context.bot.send_photo(chat_id=admin_id, photo=pay_img, caption=summary)
+                pdf_file.seek(0)
+                await context.bot.send_document(
+                    chat_id=admin_id, 
+                    document=pdf_file, 
+                    filename=f"Decor_{context.user_data.get('d_name','Booking')}.pdf"
+                )
+            except Exception as e:
+                print(f"Failed to send to admin {admin_id}: {e}")
+
+        pdf_file.seek(0)
+        await update.message.reply_document(
+            document=pdf_file, 
+            filename="AGOS_Decor_Booking.pdf", 
+            caption=(
+                "✅ *Booking Confirmed!*\n\n"
+                "✅ Your payment has been verified automatically.\n"
+                f"💰 Amount: {paid_amount} ETB\n"
+                f"📋 Reference: {receipt_result.get('reference', 'N/A')}\n\n"
+                "Thank you for choosing AGOS! 🎉"
+            ),
+            parse_mode='Markdown'
+        )
+        
+        await show_discover_more(update, context, 'decor')
+        return ConversationHandler.END
+    
+    # Fallback to manual verification
     summary = (
         f"🔔 *NEW DECOR SERVICE BOOKING / አዲስ የዲኮር ትዕዛዝ* 🔔\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
         f"*Booking Reference:* DEC-{datetime.now().strftime('%Y%m%d%H%M%S')}\n"
-        f"*Booking Date:* {datetime.now().strftime('%B %d, %Y')}\n"
-        f"*Booking Time:* {datetime.now().strftime('%H:%M:%S')}\n\n"
-        f"*1. CLIENT INFORMATION*\n"
+        f"*Booking Date:* {datetime.now().strftime('%B %d, %Y')}\n\n"
+        f"*⚠️ Manual Verification Required*\n\n"
+        f"*CLIENT INFORMATION*\n"
         f"   • Full Name: {context.user_data.get('d_name')}\n"
-        f"   • Baby Gender: {context.user_data.get('d_gender')}\n"
-        f"   • Primary Contact: {context.user_data.get('d_phone')}\n"
-        f"   • Telegram: {context.user_data.get('d_username')}\n"
-        f"   • Alternative Contact: {context.user_data.get('d_contact')}\n\n"
-        f"*2. SERVICE DETAILS*\n"
+        f"   • Telegram: {context.user_data.get('d_username')}\n\n"
+        f"*SERVICE DETAILS*\n"
         f"   • Package: {context.user_data.get('d_pkg')}\n"
-        f"   • Service Address: {context.user_data.get('d_addr')}\n"
-        f"   • House Type: {context.user_data.get('d_house')}\n"
-        f"   • Preferred Date: {context.user_data.get('d_date')}\n"
-        f"*3. PAYMENT INFORMATION*\n"
-        f"   • Bank: Commercial Bank of Ethiopia (CBE)\n"
-        f"   • Account Name: Sara Mohammed\n"
-        f"   • Account Number: 1000505694407\n"
-        f"   • Required Deposit: 50% of package price\n"
-        f"   • Status: PENDING - Payment Screenshot Received, Awaiting Verification\n\n"
+        f"   • Address: {context.user_data.get('d_addr')}\n"
+        f"   • Date: {context.user_data.get('d_date')}\n\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"✅ Payment screenshot has been received.\n"
-        f"⚠️ Please verify the payment and confirm the booking by contacting the client.\n"
+        f"⚠️ Please verify the payment manually.\n"
         f"📱 Client Telegram: {context.user_data.get('d_username')}"
     )
 
@@ -1634,7 +1609,6 @@ async def d_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
             print(f"Failed to send to admin {admin_id}: {e}")
 
     pdf_file.seek(0)
-    # YOUR SIMPLE CAPTION - kept exactly as you want
     await update.message.reply_document(
         document=pdf_file, 
         filename="AGOS_Decor_Booking.pdf", 
@@ -1645,26 +1619,24 @@ async def d_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 async def d_back_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle back button in decor flow"""
     query = update.callback_query
-    await query.answer()
-    # This will be handled by the conversation handler's fallback
+    try:
+        await query.answer()
+    except Exception:
+        pass
     return D_NAME
 
 # --- LIMOUSINE BOOKING FLOW ---
 async def l_start(update: Update, context: ContextTypes.DEFAULT_TYPE, package=None):
-    """Start limousine booking flow with optional package pre-selection"""
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     if package:
         context.user_data['l_package'] = package
-    
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_limo_packages')]
-    ])
-    
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_limo_packages')]])
     await query.message.reply_text(
         "🚗 **Limousine Booking / ሊሙዚን ማዘዣ**\n\n1. Full Name / ሙሉ ስም:",
         reply_markup=kb
@@ -1674,7 +1646,6 @@ async def l_start(update: Update, context: ContextTypes.DEFAULT_TYPE, package=No
 async def l_step1(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['l_name'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "2. Phone Number / ስልክ ቁጥር:",
         reply_markup=get_nav_kb(lang, back_callback='l_back')
@@ -1684,7 +1655,6 @@ async def l_step1(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def l_step2(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['l_phone'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "3. Your Telegram Username (e.g., @username) / የቴሌግራም መለያዎ (ለምሳሌ፡ @username):",
         reply_markup=get_nav_kb(lang, back_callback='l_back')
@@ -1694,7 +1664,6 @@ async def l_step2(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def l_step3(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['l_username'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "4. Preferred Date & Time (e.g., 21/08/2018, Morning 4:00 AM)\n\n"
         " የሚፈልጉት ቀን እና ሰዓት (ለምሳሌ፡ 21/08/2018, ጥዋት 4፡00)",
@@ -1705,9 +1674,10 @@ async def l_step3(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def l_step4(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['l_date'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
-        "5. Pickup Address (የሚነሱበት አድራሻ) &  Destination (መዳረሻ / የቤትዎ አድራሻ)\n (ለምሳሌ፡ ከ 4 ኪሎ ሄመን ሆስፒታል ወደ ቃሊቲ) :",
+        "5. Pickup Address & Destination\n"
+        " (የሚነሱበት አድራሻ & መዳረሻ / የቤትዎ አድራሻ)\n"
+        " (ለምሳሌ፡ ከ 4 ኪሎ ሄመን ሆስፒታል ወደ ቃሊቲ) :",
         reply_markup=get_nav_kb(lang, back_callback='l_back')
     )
     return L_ADDR
@@ -1715,8 +1685,6 @@ async def l_step4(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def l_step5(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['l_addr'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
-    # If package wasn't pre-selected, show package selection
     if 'l_package' not in context.user_data:
         kb = [
             [InlineKeyboardButton("Grand Arrival - 25,000 ETB", callback_data='l_25k'),
@@ -1725,25 +1693,24 @@ async def l_step5(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton(CONTENT[lang]['q_back'], callback_data='l_back')],
             [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_limo_packages')]
         ]
-        
         await update.message.reply_text(
             "6. Select Package / ፓኬጅ ይምረጡ:",
             reply_markup=InlineKeyboardMarkup(kb)
         )
         return L_PACKAGE
     else:
-        # Skip to payment step
         return await l_step6(update, context)
 
 async def l_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # Handle both callback query and message cases
     if hasattr(update, 'callback_query') and update.callback_query:
         query = update.callback_query
-        await query.answer()
+        try:
+            await query.answer()
+        except Exception:
+            pass
         if query.data != 'l_back':
             context.user_data['l_package'] = query.data
         lang = context.user_data.get('lang', 'en')
-        
         warning_msg = (
             "⚠️ *IMPORTANT / አስፈላጊ* ⚠️\n\n"
             "🏦 *Bank Account Details / የባንክ አካውንት ዝርዝር*:\n\n"
@@ -1756,14 +1723,12 @@ async def l_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ ይህንን ቅጽ ከሞሉ በኋላ፣ ትዕዛዝዎን ለማረጋገጥ የ50% የተቀማጭ ክፍያ ስክሪን ሾት ይላኩ።\n"
             "‼️ ማሳሰቢያ፡- ተቀማጭ ገንዘብ እስኪደርስ ድረስ ትዕዛዝዎ እንደተጠናቀቀ አይቆጠርም።\n"
         )
-        
         await query.message.reply_text(warning_msg, parse_mode='Markdown')
         await query.message.reply_text(
             "📤 Upload Payment Screenshot / የክፍያ ስክሪን ሾት ይላኩ:",
             reply_markup=get_nav_kb(lang, back_callback='l_back')
         )
     else:
-        # Handle case where we skip package selection (from pre-selected)
         lang = context.user_data.get('lang', 'en')
         warning_msg = (
             "⚠️ *IMPORTANT / አስፈላጊ* ⚠️\n\n"
@@ -1777,7 +1742,6 @@ async def l_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ ይህንን ቅጽ ከሞሉ በኋላ፣ ትዕዛዝዎን ለማረጋገጥ የ50% የተቀማጭ ክፍያ ስክሪን ሾት ይላኩ።\n"
             "‼️ ማሳሰቢያ፡- ተቀማጭ ገንዘብ እስኪደርስ ድረስ ትዕዛዝዎ እንደተጠናቀቀ አይቆጠርም።\n"
         )
-        
         await update.message.reply_text(warning_msg, parse_mode='Markdown')
         await update.message.reply_text(
             "📤 Upload Payment Screenshot / የክፍያ ስክሪን ሾት ይላኩ:",
@@ -1797,7 +1761,6 @@ async def l_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pay_img = update.message.photo[-1].file_id
     pdf_file = create_limo_pdf(context.user_data)
 
-    # Summary for admin - UPDATED with Telegram username
     summary = (
         f"🔔 *NEW LIMOUSINE SERVICE BOOKING / አዲስ የሊሙዚን ትዕዛዝ* 🔔\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -1827,7 +1790,6 @@ async def l_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     for admin_id in ADMIN_IDS:
         try:
-            # Send plain text caption to avoid Markdown entity parsing issues
             await context.bot.send_photo(chat_id=admin_id, photo=pay_img, caption=summary)
             pdf_file.seek(0)
             await context.bot.send_document(
@@ -1839,40 +1801,36 @@ async def l_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
             print(f"Failed to send to admin {admin_id}: {e}")
 
     pdf_file.seek(0)
-    # SIMPLE CAPTION for client - exactly as you want
     await update.message.reply_document(
         document=pdf_file, 
         filename="AGOS_Limousine_Booking.pdf", 
         caption="✅ Your booking is awaiting confirmation. / ማረጋገጫ በመጠበቅ ላይ።"
     )
     
-    # Show dynamic discover more page
     await show_discover_more(update, context, 'limo')
-    
     return ConversationHandler.END
 
 async def l_back_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle back button in limousine flow"""
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     return L_NAME
 
 # --- PHOTOGRAPHY BOOKING FLOW ---
 async def ph_start(update: Update, context: ContextTypes.DEFAULT_TYPE, package=None):
-    """Start photography booking flow with optional package pre-selection"""
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception:
+        pass
     lang = context.user_data.get('lang', 'en')
-    
     if package:
         context.user_data['ph_package'] = package
-    
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_photo_packages')]
-    ])
-    
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_photo_packages')]])
     await query.message.reply_text(
-        "📸 **Photograph / videography Services Booking / የፎቶግራፍ አገልግሎት ማዘዣ**\n\n1. Full Name / ሙሉ ስም:",
+        "📸 **Photography & Videography Services Booking / የፎቶግራፍ አገልግሎት ማዘዣ**\n\n1. Full Name / ሙሉ ስም:",
         reply_markup=kb
     )
     return PH_NAME
@@ -1880,7 +1838,6 @@ async def ph_start(update: Update, context: ContextTypes.DEFAULT_TYPE, package=N
 async def ph_step1(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ph_name'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "2. Phone Number / ስልክ ቁጥር:",
         reply_markup=get_nav_kb(lang, back_callback='ph_back')
@@ -1890,7 +1847,6 @@ async def ph_step1(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def ph_step2(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ph_phone'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "3. Your Telegram Username (e.g., @username) / የቴሌግራም መለያዎ (ለምሳሌ፡ @username):",
         reply_markup=get_nav_kb(lang, back_callback='ph_back')
@@ -1900,19 +1856,16 @@ async def ph_step2(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def ph_step3(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['ph_username'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "4. Event Date & Time (e.g., 21/08/2018, Morning 4:00 AM)\n\n"
         " የዝግጅቱ ቀን እና ሰዓት (ለምሳሌ፡ 21/08/2018, ጥዋት 4፡00)",
         reply_markup=get_nav_kb(lang, back_callback='ph_back')
     )
     return PH_DATE
-  
+
 async def ph_step4(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Get event date"""
     context.user_data['ph_date'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
     await update.message.reply_text(
         "5. Event Address / የዝግጅቱ አድራሻ:",
         reply_markup=get_nav_kb(lang, back_callback='ph_back')
@@ -1920,11 +1873,8 @@ async def ph_step4(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return PH_ADDR
 
 async def ph_step5(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Get event address and show package selection"""
     context.user_data['ph_addr'] = update.message.text
     lang = context.user_data.get('lang', 'en')
-    
-    # If package wasn't pre-selected, show package selection
     if 'ph_package' not in context.user_data:
         kb = [
             [InlineKeyboardButton("Digital Photography - 10,000 ETB", callback_data='ph_10k')],
@@ -1934,24 +1884,22 @@ async def ph_step5(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton(CONTENT[lang]['q_back'], callback_data='ph_back')],
             [InlineKeyboardButton(CONTENT[lang]['back'], callback_data='show_photo_packages')]
         ]
-        
         await update.message.reply_text(
             "6. Select Package / ፓኬጅ ይምረጡ:",
             reply_markup=InlineKeyboardMarkup(kb)
         )
         return PH_PACKAGE
     else:
-        # Skip to payment step
         return await ph_step6(update, context)
 
 async def ph_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle package selection and show payment instructions"""
-    # Handle both callback query and message cases
     if hasattr(update, 'callback_query') and update.callback_query:
         query = update.callback_query
-        await query.answer()
+        try:
+            await query.answer()
+        except Exception:
+            pass
         if query.data != 'ph_back':
-            # Map package selections
             package_map = {
                 'ph_10k': 'Digital Photography - 10,000 ETB',
                 'ph_12k': 'Standard Photography - 12,000 ETB', 
@@ -1960,7 +1908,6 @@ async def ph_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
             }
             context.user_data['ph_package'] = package_map.get(query.data, query.data)
         lang = context.user_data.get('lang', 'en')
-        
         warning_msg = (
             "⚠️ *IMPORTANT / አስፈላጊ* ⚠️\n\n"
             "🏦 *Bank Account Details / የባንክ አካውንት ዝርዝር*:\n\n"
@@ -1973,14 +1920,12 @@ async def ph_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ ይህንን ቅጽ ከሞሉ በኋላ፣ ትዕዛዝዎን ለማረጋገጥ የ50% የተቀማጭ ክፍያ ስክሪን ሾት ይላኩ።\n"
             "‼️ ማሳሰቢያ፡- ተቀማጭ ገንዘብ እስኪደርስ ድረስ ትዕዛዝዎ እንደተጠናቀቀ አይቆጠርም።\n"
         )
-        
         await query.message.reply_text(warning_msg, parse_mode='Markdown')
         await query.message.reply_text(
             "📤 Upload Payment Screenshot / የክፍያ ስክሪን ሾት ይላኩ:",
             reply_markup=get_nav_kb(lang, back_callback='ph_back')
         )
     else:
-        # Handle case where we skip package selection (from pre-selected)
         lang = context.user_data.get('lang', 'en')
         warning_msg = (
             "⚠️ *IMPORTANT / አስፈላጊ* ⚠️\n\n"
@@ -1994,7 +1939,6 @@ async def ph_step6(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ ይህንን ቅጽ ከሞሉ በኋላ፣ ትዕዛዝዎን ለማረጋገጥ የ50% የተቀማጭ ክፍያ ስክሪን ሾት ይላኩ።\n"
             "‼️ ማሳሰቢያ፡- ተቀማጭ ገንዘብ እስኪደርስ ድረስ ትዕዛዝዎ እንደተጠናቀቀ አይቆጠርም።\n"
         )
-        
         await update.message.reply_text(warning_msg, parse_mode='Markdown')
         await update.message.reply_text(
             "📤 Upload Payment Screenshot / የክፍያ ስክሪን ሾት ይላኩ:",
@@ -2014,7 +1958,6 @@ async def ph_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
     pay_img = update.message.photo[-1].file_id
     pdf_file = create_photo_pdf(context.user_data)
 
-    # Summary for admin - properly indented inside function
     summary = (
         f"🔔 *NEW PHOTOGRAPHY & VIDEOGRAPHY BOOKING / አዲስ የፎቶግራፍ ትዕዛዝ* 🔔\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
@@ -2023,7 +1966,7 @@ async def ph_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"*Booking Time:* {datetime.now().strftime('%H:%M:%S')}\n\n"
         f"*1. CLIENT INFORMATION*\n"
         f"   • Full Name: {context.user_data.get('ph_name')}\n"
-        f"   • Contact Number: {context.user_data.get('ph_phone')}\n\n"
+        f"   • Contact Number: {context.user_data.get('ph_phone')}\n"
         f"   • Telegram: {context.user_data.get('ph_username')}\n\n"
         f"*2. SERVICE DETAILS*\n"
         f"   • Package: {context.user_data.get('ph_package')}\n"
@@ -2038,13 +1981,12 @@ async def ph_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"✅ Payment screenshot has been received.\n"
         f"⚠️ Please verify the payment and confirm the booking by contacting the client.\n"
-        f"📱 Client Phone: {context.user_data.get('ph_phone')}"
-        f"📱 Client Telegram: {context.user_data.get('ph_username')}"  # ADD THIS LINE
+        f"📱 Client Phone: {context.user_data.get('ph_phone')}\n"
+        f"📱 Client Telegram: {context.user_data.get('ph_username')}"
     )
 
     for admin_id in ADMIN_IDS:
         try:
-            # Send plain text caption to avoid Markdown entity parsing issues
             await context.bot.send_photo(chat_id=admin_id, photo=pay_img, caption=summary)
             pdf_file.seek(0)
             await context.bot.send_document(
@@ -2056,125 +1998,33 @@ async def ph_final(update: Update, context: ContextTypes.DEFAULT_TYPE):
             print(f"Failed to send to admin {admin_id}: {e}")
 
     pdf_file.seek(0)
-    # SIMPLE CAPTION for client - exactly as you want
     await update.message.reply_document(
         document=pdf_file, 
         filename="AGOS_Photography_Booking.pdf", 
         caption="✅ Your booking is awaiting confirmation. / ማረጋገጫ በመጠበቅ ላይ።"
     )
     
-    # Show dynamic discover more page
     await show_discover_more(update, context, 'photo')
-    
     return ConversationHandler.END
 
 async def ph_back_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle back button in photography flow"""
     query = update.callback_query
-    await query.answer()
-    return PH_NAME
-
-# --- NAVIGATION FUNCTIONS ---
-# --- NAVIGATION FUNCTIONS (KEEP THIS VERSION - WITH WORKING HOURS CHECK) ---
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Modified start handler that checks working hours first"""
-    # Check working hours gate
-    if await working_hours_gate(update, context):
-        return ConversationHandler.END
-    
-    # If we get here, bot is online
-    context.user_data.clear()
-    keyboard = [
-        [InlineKeyboardButton("English 🇺🇸", callback_data='lang_en')],
-        [InlineKeyboardButton("አማርኛ 🇪🇹", callback_data='lang_am')]
-    ]
-    
-    await update.message.reply_text(
-        "🌿 Welcome! Choose Language / ቋንቋ ይምረጡ:", 
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
-    return ConversationHandler.END
-
-async def after_hours_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle the 'after_hours' callback - now just checks working hours"""
-    # Re-check working hours
-    if await working_hours_gate(update, context):
-        return ConversationHandler.END
-    
-    # If online, show language selection
-    keyboard = [
-        [InlineKeyboardButton("English 🇺🇸", callback_data='lang_en')],
-        [InlineKeyboardButton("አማርኛ 🇪🇹", callback_data='lang_am')]
-    ]
-    
-    if update.callback_query:
-        await update.callback_query.answer()
-        await update.callback_query.message.reply_text(
-            "🌿 Choose Language / ቋንቋ ይምረጡ:", 
-            reply_markup=InlineKeyboardMarkup(keyboard)
-        )
-    return ConversationHandler.END
-
-async def show_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, lang: str = None):
-    """Modified menu function with working hours check"""
-    # Check working hours gate
-    if await working_hours_gate(update, context):
-        return ConversationHandler.END
-    
-    if lang:
-        context.user_data['lang'] = lang
-    else:
-        lang = context.user_data.get('lang', 'en')
-
-    btns = CONTENT[lang]['btns']
-    keyboard = [
-        [InlineKeyboardButton(btns[0], callback_data='show_decor_packages'), 
-         InlineKeyboardButton(btns[1], callback_data='show_limo_packages')],
-        [InlineKeyboardButton(btns[2], callback_data='show_photo_packages'), 
-         InlineKeyboardButton(btns[3], callback_data='info_contact')],
-        [InlineKeyboardButton(btns[4], callback_data='send_pdf')],
-        [InlineKeyboardButton(CONTENT[lang]['change_lang'], callback_data='restart')]
-    ]
-    
-    query = update.callback_query
-    if query:
+    try:
         await query.answer()
-        await query.message.reply_text(
-            CONTENT[lang]['welcome'], 
-            reply_markup=InlineKeyboardMarkup(keyboard), 
-            parse_mode='Markdown'
-        )
-    else:
-        await update.message.reply_text(
-            CONTENT[lang]['welcome'], 
-            reply_markup=InlineKeyboardMarkup(keyboard), 
-            parse_mode='Markdown'
-        )
-
-async def info_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Handle contact info page"""
-    query = update.callback_query
-    await query.answer()
-    lang = context.user_data.get('lang', 'en')
-    back_btn = InlineKeyboardMarkup([[InlineKeyboardButton(CONTENT[lang]['back'], callback_data='menu')]])
-    await query.message.edit_text(
-        CONTENT[lang]['contact_text'], 
-        reply_markup=back_btn
-    )
+    except Exception:
+        pass
+    return PH_NAME
 
 # --- APP RUNNER ---
 if __name__ == '__main__':
     app = Application.builder().token(TOKEN).build()
 
-    # Add the check_again handler first
     app.add_handler(CallbackQueryHandler(check_again_handler, pattern='^check_again$'))
     
-    # Package view handlers
     app.add_handler(CallbackQueryHandler(show_decor_packages, pattern='^show_decor_packages$'))
     app.add_handler(CallbackQueryHandler(show_limo_packages, pattern='^show_limo_packages$'))
     app.add_handler(CallbackQueryHandler(show_photo_packages, pattern='^show_photo_packages$'))
     
-    # Individual package view handlers
     app.add_handler(CallbackQueryHandler(view_decor_basic, pattern='^view_decor_basic$'))
     app.add_handler(CallbackQueryHandler(view_decor_deluxe, pattern='^view_decor_deluxe$'))
     app.add_handler(CallbackQueryHandler(view_decor_premium, pattern='^view_decor_premium$'))
@@ -2188,7 +2038,6 @@ if __name__ == '__main__':
     app.add_handler(CallbackQueryHandler(view_photo_premium, pattern='^view_photo_premium$'))
     app.add_handler(CallbackQueryHandler(view_videography, pattern='^view_videography$'))
 
-    # Decor booking conversation handler with package pre-selection
     d_conv = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(lambda u, c: d_start(u, c, '15k'), pattern='^d_start_basic$'),
@@ -2214,10 +2063,10 @@ if __name__ == '__main__':
             CallbackQueryHandler(d_back_handler, pattern='^d_back$')
         ],
         allow_reentry=True,
+        per_message=True,
         name="decor_conversation"
     )
 
-    # Limousine booking conversation handler with package pre-selection
     l_conv = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(lambda u, c: l_start(u, c, 'l_25k'), pattern='^l_start_grand$'),
@@ -2227,10 +2076,10 @@ if __name__ == '__main__':
         states={
             L_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, l_step1)],
             L_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, l_step2)],
-            L_USERNAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, l_step3)],  # ADD THIS
+            L_USERNAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, l_step3)],
             L_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, l_step4)],
-            L_ADDR: [MessageHandler(filters.TEXT & ~filters.COMMAND, l_step5)],  # Renumber
-            L_PACKAGE: [CallbackQueryHandler(l_step6)],  # Renumber
+            L_ADDR: [MessageHandler(filters.TEXT & ~filters.COMMAND, l_step5)],
+            L_PACKAGE: [CallbackQueryHandler(l_step6)],
             L_PAYMENT: [MessageHandler(filters.PHOTO, l_final)]
         },
         fallbacks=[
@@ -2240,10 +2089,10 @@ if __name__ == '__main__':
             CallbackQueryHandler(l_back_handler, pattern='^l_back$')
         ],
         allow_reentry=True,
+        per_message=True,
         name="limo_conversation"
     )
 
-    # Photography booking conversation handler with package pre-selection
     ph_conv = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(lambda u, c: ph_start(u, c, 'ph_10k'), pattern='^ph_start_digital$'),
@@ -2267,11 +2116,13 @@ if __name__ == '__main__':
             CallbackQueryHandler(ph_back_handler, pattern='^ph_back$')
         ],
         allow_reentry=True,
+        per_message=True,
         name="photo_conversation"
     )
 
-    # Add all handlers
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("cancel", cancel_command))
     app.add_handler(CallbackQueryHandler(after_hours_handler, pattern='^after_hours$'))
     app.add_handler(CallbackQueryHandler(lambda u, c: show_menu(u, c, u.callback_query.data.split('_')[1]), pattern='^lang_'))
     app.add_handler(CallbackQueryHandler(show_menu, pattern='^menu$'))
@@ -2287,5 +2138,19 @@ if __name__ == '__main__':
     print(f"⏰ Bot OFFLINE during working hours: {WORKING_HOURS_START}:00 - {WORKING_HOURS_END}:00 LT")
     print(f"📞 During offline hours, users will be asked to call: {CONTACT_PHONE}")
     print(f"🤖 Bot ONLINE after: {WORKING_HOURS_END}:00 - {WORKING_HOURS_START}:00 LT")
-    app.run_polling()
-  
+    
+    # Webhook mode
+    webhook_url = os.environ.get("WEBHOOK_URL")
+    port = int(os.environ.get("PORT", 10000))
+    
+    if webhook_url:
+        print(f"🌐 Webhook mode enabled at: {webhook_url}/{TOKEN}")
+        app.run_webhook(
+            listen="0.0.0.0",
+            port=port,
+            url_path=TOKEN,
+            webhook_url=webhook_url + "/" + TOKEN
+        )
+    else:
+        print("⚠️ No WEBHOOK_URL set, using polling mode")
+        app.run_polling()
