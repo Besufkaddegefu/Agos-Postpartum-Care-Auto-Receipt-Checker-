@@ -2070,7 +2070,6 @@ if __name__ == '__main__':
             CallbackQueryHandler(d_back_handler, pattern='^d_back$')
         ],
         allow_reentry=True,
-        per_message=True,
         name="decor_conversation"
     )
 
@@ -2096,7 +2095,6 @@ if __name__ == '__main__':
             CallbackQueryHandler(l_back_handler, pattern='^l_back$')
         ],
         allow_reentry=True,
-        per_message=True,
         name="limo_conversation"
     )
 
@@ -2123,7 +2121,6 @@ if __name__ == '__main__':
             CallbackQueryHandler(ph_back_handler, pattern='^ph_back$')
         ],
         allow_reentry=True,
-        per_message=True,
         name="photo_conversation"
     )
 
