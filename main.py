@@ -35,6 +35,13 @@ ADMIN_IDS = [
 ]
 LOGO_PATH = os.environ.get("LOGO_PATH", "logo.webp")
 SERVICES_PDF_PATH = os.environ.get("SERVICES_PDF_PATH", "services_catalog.pdf")
+WEBHOOK_BASE_URL = (
+    os.environ.get("WEBHOOK_URL")
+    or os.environ.get("RENDER_EXTERNAL_URL")
+    or os.environ.get("RENDER_SERVICE_URL")
+    or os.environ.get("PUBLIC_URL")
+)
+WEBHOOK_PATH = os.environ.get("WEBHOOK_PATH")
 
 # Ethiopian Time Zone
 ETHIOPIA_TZ = pytz.timezone('Africa/Addis_Ababa')
@@ -2139,17 +2146,18 @@ if __name__ == '__main__':
     print(f"📞 During offline hours, users will be asked to call: {CONTACT_PHONE}")
     print(f"🤖 Bot ONLINE after: {WORKING_HOURS_END}:00 - {WORKING_HOURS_START}:00 LT")
     
-    # Webhook mode
-    webhook_url = os.environ.get("WEBHOOK_URL")
     port = int(os.environ.get("PORT", 10000))
+    webhook_path = WEBHOOK_PATH or TOKEN
+    webhook_url = f"{WEBHOOK_BASE_URL.rstrip('/')}/{webhook_path}" if WEBHOOK_BASE_URL else None
     
     if webhook_url:
-        print(f"🌐 Webhook mode enabled at: {webhook_url}/{TOKEN}")
+        print(f"🌐 Webhook mode enabled at: {webhook_url}")
         app.run_webhook(
             listen="0.0.0.0",
             port=port,
-            url_path=TOKEN,
-            webhook_url=webhook_url + "/" + TOKEN
+            url_path=webhook_path,
+            webhook_url=webhook_url,
+            drop_pending_updates=True
         )
     else:
         print("⚠️ No WEBHOOK_URL set, using polling mode")
